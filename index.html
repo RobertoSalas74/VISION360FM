@@ -374,6 +374,8 @@
   <button class="btn ghost" id="btnPrint" style="display:none">Imprimir</button>
   <button class="btn ghost" id="btnPropuestas" style="display:none">Propuestas</button>
   <button class="btn ghost" id="btnParametros" style="display:none">Parámetros</button>
+  <button class="btn ghost" id="btnUsuarios" style="display:none">Usuarios</button>
+  <button class="btn ghost" id="btnMiClave" style="display:none">Mi clave</button>
   <button class="btn primary" id="btnRegistrar" style="display:none">Registrar</button>
   <button class="btn ghost" id="btnLogin" style="display:none">Iniciar sesión</button>
   <span class="badge" id="userBadge" style="display:none"></span>
@@ -833,6 +835,8 @@ function updateHeaderVisibility(){
     $('#cutoffWrap').style.display='none';
     $('#buscaWrap').style.display='none';
     $('#btnParametros').style.display='none';
+    $('#btnUsuarios').style.display='none';
+    $('#btnMiClave').style.display='none';
     $('#btnPrint').style.display='none';
     $('#btnRegistrar').style.display='none';
     $('#btnLogin').style.display='none';
@@ -846,6 +850,8 @@ function updateHeaderVisibility(){
   $('#cutoffWrap').style.display='flex';
   $('#buscaWrap').style.display='flex';
   $('#btnParametros').style.display = (ST.session && esAdmin()) ? 'inline-flex' : 'none';
+  $('#btnUsuarios').style.display = (ST.session && esAdmin()) ? 'inline-flex' : 'none';
+  $('#btnMiClave').style.display = (ST.session && ['admin','proponente'].indexOf(rolApp())!==-1) ? 'inline-flex' : 'none';
   $('#btnPrint').style.display='inline-flex';
   if(ST.session){
     $('#btnLogin').style.display='none';
@@ -3684,6 +3690,7 @@ function openModal(html){
 }
 function closeModal(){ $('#modalRoot').innerHTML=''; }
 window.__closeModal = closeModal;
+window.openUsuarios = ()=>openUsuarios();
 
 /* =========================================================
    AUTENTICACION
@@ -5441,6 +5448,54 @@ async function aplicarImportacionActivos(filas, filasInsp){
   return {agregados:plan.nuevos.length, actualizados:plan.cambios.length, sinCambios:plan.sinCambios, familiaDistinta:plan.familiaDistinta, inspIncluidas:insp.length};
 }
 
+async function openUsuarios(){
+  if(!esAdmin()) return;
+  openModal('<div class="modal-head"><h3>Usuarios</h3><button class="btn ghost" style="color:var(--text-mid);border-color:var(--line)" onclick="window.__closeModal()">✕</button></div><div id="usrBody"><p class="phint">Cargando…</p></div>');
+  const {data, error} = await sb.rpc('admin_listar_usuarios');
+  const body = $('#usrBody');
+  if(error){ body.innerHTML = '<div class="form-msg err">No se pudo cargar: '+escHtml(error.message)+'</div>'; return; }
+  const ROL = {admin:'Admin', proponente:'Proponente', tecnico:'Técnico'};
+  body.innerHTML = '<table class="obs-table" style="width:100%"><thead><tr><th>Usuario</th><th>Rol</th><th>Último ingreso</th><th></th></tr></thead><tbody>'
+    + (data||[]).map((u,i)=>'<tr><td>'+escHtml(u.email)+'</td><td>'+escHtml(ROL[u.rol]||u.rol||'—')+'</td><td>'+(u.ultimo_ingreso?fmtDate(String(u.ultimo_ingreso).slice(0,10)):'Nunca')+'</td><td><button class="btn" data-i="'+i+'">Cambiar clave</button></td></tr>').join('')
+    + '</tbody></table><div class="form-msg hidden" id="usrMsg"></div>';
+  body.querySelectorAll('button[data-i]').forEach(b=>{
+    b.onclick = ()=>{
+      const u = data[Number(b.dataset.i)];
+      openModal('<div class="modal-head"><h3>Cambiar clave</h3><button class="btn ghost" style="color:var(--text-mid);border-color:var(--line)" onclick="window.__closeModal()">✕</button></div>'
+        + '<form class="form-grid" id="fClaveUsr"><div class="full"><label>Usuario</label><input type="text" value="'+escHtml(u.email)+'" readonly></div>'
+        + '<div class="full"><label>Clave nueva (mínimo 8 caracteres)</label><input type="text" id="cuClave" autocomplete="off" required minlength="8"></div>'
+        + '<div class="form-msg hidden" id="cuMsg"></div>'
+        + '<div class="form-actions"><button type="button" class="btn ghost" style="color:var(--text-mid);border-color:var(--line)" onclick="openUsuarios()">Volver</button><button type="submit" class="btn primary">Guardar</button></div></form>');
+      $('#fClaveUsr').onsubmit = async (e)=>{
+        e.preventDefault();
+        const c = $('#cuClave').value;
+        if(c.length<8){ formError('cuMsg','La clave debe tener al menos 8 caracteres.'); return; }
+        const {error:er} = await sb.rpc('admin_cambiar_clave',{p_email:u.email,p_clave:c});
+        if(er){ formError('cuMsg','No se pudo cambiar: '+er.message); return; }
+        formOk('cuMsg','Clave cambiada. Compártela con '+u.email+' por un canal seguro.');
+        $('#cuClave').value='';
+      };
+    };
+  });
+}
+function openMiClave(){
+  if(!ST.session) return;
+  openModal('<div class="modal-head"><h3>Cambiar mi clave</h3><button class="btn ghost" style="color:var(--text-mid);border-color:var(--line)" onclick="window.__closeModal()">✕</button></div>'
+    + '<form class="form-grid" id="fMiClave"><div class="full"><label>Clave nueva (mínimo 8 caracteres)</label><input type="password" id="mcClave" autocomplete="new-password" required minlength="8"></div>'
+    + '<div class="full"><label>Repite la clave nueva</label><input type="password" id="mcClave2" autocomplete="new-password" required></div>'
+    + '<div class="form-msg hidden" id="mcMsg"></div>'
+    + '<div class="form-actions"><button type="button" class="btn ghost" style="color:var(--text-mid);border-color:var(--line)" onclick="window.__closeModal()">Cancelar</button><button type="submit" class="btn primary">Guardar</button></div></form>');
+  $('#fMiClave').onsubmit = async (e)=>{
+    e.preventDefault();
+    const a=$('#mcClave').value, b=$('#mcClave2').value;
+    if(a.length<8){ formError('mcMsg','La clave debe tener al menos 8 caracteres.'); return; }
+    if(a!==b){ formError('mcMsg','Las dos claves no coinciden.'); return; }
+    const {error} = await sb.auth.updateUser({password:a});
+    if(error){ formError('mcMsg','No se pudo cambiar: '+error.message); return; }
+    formOk('mcMsg','Tu clave fue cambiada.');
+    $('#mcClave').value=''; $('#mcClave2').value='';
+  };
+}
 function esAdmin(){
   const u = ST.session && ST.session.user;
   return !!(u && u.app_metadata && u.app_metadata.rol_app === 'admin');
@@ -6176,6 +6231,8 @@ document.addEventListener('DOMContentLoaded', ()=>{
   $('#btnRegistrar').addEventListener('click', openCaptureMenu);
   $('#btnPropuestas').addEventListener('click', async ()=>{ await cargarPropuestas(); go('propuestas'); });
   $('#btnParametros').addEventListener('click', ()=>go('parametros'));
+  $('#btnUsuarios').addEventListener('click', openUsuarios);
+  $('#btnMiClave').addEventListener('click', openMiClave);
   $('#btnLogin').addEventListener('click', openLoginModal);
   $('#btnLogout').addEventListener('click', async ()=>{
     await sb.auth.signOut();
