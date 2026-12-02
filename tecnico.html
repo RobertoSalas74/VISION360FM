@@ -348,7 +348,8 @@
   .fr-card.on{border-color:var(--sodexo-blue);}
   .fr-card:focus-visible{outline:3px solid #00B0F0;outline-offset:2px;}
   .st-rango{font-size:10px;font-weight:500;color:var(--text-low);text-transform:none;letter-spacing:0;margin-top:2px}
-  .ck-sel{min-width:52px;height:28px;border:1px solid #c5cbe0;border-radius:6px;background:#fafbff;font-size:15px;text-align:center;cursor:pointer}.ck-E{color:#2e7d32;font-weight:700}.ck-P{color:#c62828;font-weight:700}.ck-NA{color:#888}.ck-Q{color:#b26a00;font-weight:700}
+  .ck-sel{min-width:52px;height:28px;border:1px solid #c5cbe0;border-radius:6px;background:#fafbff;font-size:15px;text-align:center;cursor:pointer}.ck-E{color:#2e7d32;font-weight:700}.ck-P{color:#c62828;font-weight:700}.ck-NA{color:#888}.ev-btn{background:none;border:1px solid #cfd6e4;border-radius:6px;font-size:11px;padding:1px 5px;cursor:pointer;margin-top:2px}
+.ck-Q{color:#b26a00;font-weight:700}
 .ganttt td,.ganttt th{padding:3px 8px;white-space:nowrap}.ganttt td:last-child button{padding:2px 8px;font-size:11px}
 .st-dts{display:flex;flex-wrap:nowrap;gap:0;white-space:nowrap}
   .st-dt{display:inline-flex;flex-direction:column;align-items:center;margin-right:8px;padding:2px 8px;border-radius:10px;background:var(--good-bg,#e4f5ec);color:var(--good);font-weight:700;font-size:13px}
@@ -3311,6 +3312,80 @@ const CK2_ITEMS = [
   {k:'scada',l:'SCADA'},{k:'hermetizado',l:'Hermetizado'},{k:'tablero',l:'Tablero eléctrico'},{k:'objetos_piso',l:'Objetos en el piso'},{k:'filtro',l:'Filtro'}
 ];
 const CK2_SYM = {ok:'✓', x:'✗', q:'?'};
+/* ===== Fotos de evidencia (públicas) ===== */
+const EV_MAX = 5;
+const evUrl = ruta => sb.storage.from('evidencias').getPublicUrl(ruta).data.publicUrl;
+function evComprimir(file){
+  return new Promise((res,rej)=>{
+    const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = ()=>{
+      const s = Math.min(1, 1600/Math.max(img.width,img.height));
+      const c = document.createElement('canvas'); c.width=Math.round(img.width*s); c.height=Math.round(img.height*s);
+      c.getContext('2d').drawImage(img,0,0,c.width,c.height); URL.revokeObjectURL(u);
+      c.toBlob(b=> b ? res(b) : rej(new Error('No se pudo comprimir')), 'image/jpeg', 0.8);
+    };
+    img.onerror = ()=>{ URL.revokeObjectURL(u); rej(new Error('Imagen no válida')); };
+    img.src = u;
+  });
+}
+async function evListar(contexto){
+  const {data,error} = await sb.from('evidencias').select('id,tag,clave,ruta').eq('contexto',contexto).order('created_at');
+  if(error) return {};
+  const P = {}; (data||[]).forEach(r=>{ (P[r.tag+'|'+r.clave] = P[r.tag+'|'+r.clave] || []).push(r); });
+  return P;
+}
+/* Modal de galería: lista = array vivo de filas; alCambiar() avisa al llamador */
+function abrirFotos(contexto, tag, clave, titulo, lista, alCambiar){
+  const logueado = !!(ST.session && ST.session.user);
+  const admin = esAdmin();
+  const pintar = ()=>{
+    const g = $('#evGal'); if(!g) return; g.innerHTML='';
+    if(!lista.length){ g.innerHTML='<div class="phint">Sin fotos.</div>'; }
+    lista.forEach(f=>{
+      const d = el('div'); d.style.cssText='position:relative;display:inline-block;margin:4px';
+      const a = document.createElement('a'); a.href=evUrl(f.ruta); a.target='_blank';
+      const im = document.createElement('img'); im.src=evUrl(f.ruta); im.style.cssText='width:130px;height:100px;object-fit:cover;border-radius:6px;border:1px solid #ddd'; a.appendChild(im); d.appendChild(a);
+      if(admin){
+        const b = el('button'); b.textContent='✕'; b.title='Eliminar'; b.style.cssText='position:absolute;top:2px;right:2px;background:#c62828;color:#fff;border:0;border-radius:50%;width:22px;height:22px;cursor:pointer';
+        b.onclick = async ()=>{
+          if(!confirm('¿Eliminar esta foto?')) return;
+          await sb.storage.from('evidencias').remove([f.ruta]);
+          const {error} = await sb.from('evidencias').delete().eq('id',f.id);
+          if(error){ formError('evMsg','No se pudo eliminar: '+error.message); return; }
+          lista.splice(lista.indexOf(f),1); pintar(); alCambiar();
+        };
+        d.appendChild(b);
+      }
+      g.appendChild(d);
+    });
+    const inp = $('#evFile'); if(inp) inp.disabled = lista.length>=EV_MAX;
+    const c = $('#evCnt'); if(c) c.textContent = lista.length+' de '+EV_MAX;
+  };
+  openModal(`
+    <div class="modal-head"><h3>📷 ${escHtml(titulo)}</h3><button class="btn ghost" style="color:var(--text-mid);border-color:var(--line)" onclick="window.__closeModal()">✕</button></div>
+    <div id="evGal"></div>
+    <div class="phint" style="margin:8px 0">Fotos: <span id="evCnt"></span> · visibles para todos</div>
+    ${logueado ? '<input type="file" id="evFile" accept="image/*" multiple>' : '<div class="phint">Inicia sesión para subir fotos.</div>'}
+    <div class="form-msg hidden" id="evMsg"></div>
+  `);
+  pintar();
+  const inp = $('#evFile');
+  if(inp) inp.onchange = async ()=>{
+    const files = Array.from(inp.files||[]); inp.value='';
+    for(const file of files){
+      if(lista.length>=EV_MAX){ formError('evMsg','Máximo '+EV_MAX+' fotos por punto.'); break; }
+      try{
+        const blob = await evComprimir(file);
+        const ruta = contexto+'/'+tag+'/'+(clave||'_')+'/'+(crypto.randomUUID?crypto.randomUUID():Date.now()+Math.random().toString(36).slice(2))+'.jpg';
+        const up = await sb.storage.from('evidencias').upload(ruta, blob, {contentType:'image/jpeg'});
+        if(up.error) throw up.error;
+        const ins = await sb.from('evidencias').insert({contexto,tag,clave,ruta,creado_por:ST.session.user.email}).select('id,tag,clave,ruta').single();
+        if(ins.error){ await sb.storage.from('evidencias').remove([ruta]); throw ins.error; }
+        lista.push(ins.data); pintar(); alCambiar();
+      }catch(e){ formError('evMsg','No se pudo subir: '+(e.message||e)); break; }
+    }
+  };
+}
 async function renderChecklistUmas(cont, fam){
   const puede = puedeEditarChecklist();
   const eq = equiposCriticos().filter(a=>a.familia===fam).sort((a,b)=>displayName(a).localeCompare(displayName(b),'es',{numeric:true}));
@@ -3319,9 +3394,11 @@ async function renderChecklistUmas(cont, fam){
   const {data, error} = await sb.from('checklist_umas').select('tag,item,estado');
   if(error){ msg.textContent='No se pudo cargar el checklist: '+error.message; return; }
   const M = {}; (data||[]).forEach(r=>{ M[r.tag+'|'+r.item]=r.estado; });
-  const extra = {};
+  const FOTOS = await evListar('checklist');
+  const fotosDe = (tag,k)=> FOTOS[tag+'|'+k] || (FOTOS[tag+'|'+k]=[]);
+  const corr = (tag,k)=>{ const v=M[tag+'|'+k]; return (v==='x'||v==='q') && fotosDe(tag,k).length>0; };
   const marcas = a=>CK2_ITEMS.filter(it=>M[a.tag+'|'+it.k]).length;
-  const cuenta = tag=>{ let ok=0,x=0,q=0; CK2_ITEMS.forEach(it=>{ const v=M[tag+'|'+it.k]; if(v==='ok') ok++; else if(v==='x') x++; else if(v==='q') q++; }); return {ok,x,q,n:ok+x+q}; };
+  const cuenta = tag=>{ let ok=0,x=0,q=0,fx=0; CK2_ITEMS.forEach(it=>{ const v=M[tag+'|'+it.k]; if(v==='ok') ok++; else if(corr(tag,it.k)){ ok++; fx++; } else if(v==='x') x++; else if(v==='q') q++; }); return {ok,x,q,fx,n:ok+x+q}; };
   panel.innerHTML='';
   const tit = el('h3'); tit.textContent='Checklist de UMAs'; panel.appendChild(tit);
   const cards = el('div'); cards.style.cssText='display:flex;gap:10px;flex-wrap:wrap;margin:10px 0'; panel.appendChild(cards);
@@ -3331,9 +3408,9 @@ async function renderChecklistUmas(cont, fam){
   const card = (n,t,c)=>'<div style="background:#fff;border:1px solid #e5e8f0;border-left:4px solid '+c+';border-radius:8px;padding:8px 14px;min-width:130px"><div style="font-size:24px;font-weight:700;color:'+c+'">'+n+'</div><div class="phint">'+t+'</div></div>';
   const avs = {};
   const pintarResumen = ()=>{
-    let ok=0,x=0,q=0; eq.forEach(a=>{ const c=cuenta(a.tag); ok+=c.ok; x+=c.x; q+=c.q; });
+    let ok=0,x=0,q=0,fx=0; eq.forEach(a=>{ const c=cuenta(a.tag); ok+=c.ok; x+=c.x; q+=c.q; fx+=c.fx; });
     const n=ok+x+q;
-    cards.innerHTML = card(ok,'conformes ✓','#2e7d32')+card(x,'con falla ✗','#c62828')+card(q,'por verificar ?','#b26a00')+card(n?Math.round(ok/n*100)+'%':'—','cumplimiento','#1B2568');
+    cards.innerHTML = card(ok,'conformes ✓','#2e7d32')+card(fx,'corregidos con foto','#00796b')+card(x,'con falla ✗','#c62828')+card(q,'por verificar ?','#b26a00')+card(n?Math.round(ok/n*100)+'%':'—','cumplimiento','#1B2568');
   };
   const pintarAv = tag=>{ const c=cuenta(tag); avs[tag].innerHTML = c.n ? '<b>'+Math.round(c.ok/c.n*100)+'%</b> <span class="phint">'+c.ok+'/'+c.n+'</span>' : '<span class="phint">—</span>'; };
   const tabla = el('table','obs-table');
@@ -3344,24 +3421,34 @@ async function renderChecklistUmas(cont, fam){
     const td0 = el('td'); td0.innerHTML = '<b>'+escHtml(displayName(a))+'</b>'; tr.appendChild(td0);
     CK2_ITEMS.forEach(it=>{
       const td = el('td'); td.style.textAlign='center';
-      const v = M[a.tag+'|'+it.k] || '';
-      if(puede){
-        const se = document.createElement('select'); se.className='ck-sel ck-'+(v==='ok'?'E':v==='x'?'P':v==='q'?'Q':'b');
-        [['',''],['ok','✓'],['x','✗'],['q','?']].forEach(o=>{ const op=document.createElement('option'); op.value=o[0]; op.textContent=o[1]; se.appendChild(op); });
-        se.value = v; se.dataset.v = v;
-        se.onchange = async ()=>{
-          const nv = se.value, ant = se.dataset.v; se.disabled = true; let err;
-          if(nv===''){ ({error:err} = await sb.from('checklist_umas').delete().eq('tag',a.tag).eq('item',it.k)); }
-          else { ({error:err} = await sb.from('checklist_umas').upsert({tag:a.tag,item:it.k,estado:nv,actualizado_por:ST.session.user.email,updated_at:new Date().toISOString()})); }
-          se.disabled = false;
-          if(err){ se.value = ant; alert('No se pudo guardar: '+err.message); return; }
-          se.dataset.v = nv; if(nv==='') delete M[a.tag+'|'+it.k]; else M[a.tag+'|'+it.k]=nv;
-          se.className = 'ck-sel ck-'+(nv==='ok'?'E':nv==='x'?'P':nv==='q'?'Q':'b'); pintarAv(a.tag); pintarResumen();
-        };
-        td.appendChild(se);
-      } else {
-        td.innerHTML = v==='ok' ? '<b style="color:#2e7d32">✓</b>' : v==='x' ? '<b style="color:#c62828">✗</b>' : v==='q' ? '<b style="color:#b26a00">?</b>' : '<span class="phint">—</span>';
-      }
+      const pintarCelda = ()=>{
+        td.innerHTML=''; const v = M[a.tag+'|'+it.k] || '';
+        const fl = fotosDe(a.tag,it.k), fix = corr(a.tag,it.k);
+        if(puede){
+          const se = document.createElement('select'); se.className='ck-sel ck-'+(fix?'E':v==='ok'?'E':v==='x'?'P':v==='q'?'Q':'b');
+          [['',''],['ok','✓'],['x','✗'],['q','?']].forEach(o=>{ const op=document.createElement('option'); op.value=o[0]; op.textContent=o[1]; se.appendChild(op); });
+          se.value = v; se.dataset.v = v;
+          se.onchange = async ()=>{
+            const nv = se.value, ant = se.dataset.v; se.disabled = true; let err;
+            if(nv===''){ ({error:err} = await sb.from('checklist_umas').delete().eq('tag',a.tag).eq('item',it.k)); }
+            else { ({error:err} = await sb.from('checklist_umas').upsert({tag:a.tag,item:it.k,estado:nv,actualizado_por:ST.session.user.email,updated_at:new Date().toISOString()})); }
+            se.disabled = false;
+            if(err){ se.value = ant; alert('No se pudo guardar: '+err.message); return; }
+            if(nv==='') delete M[a.tag+'|'+it.k]; else M[a.tag+'|'+it.k]=nv;
+            pintarCelda(); pintarAv(a.tag); pintarResumen();
+          };
+          td.appendChild(se);
+        } else {
+          td.innerHTML += v==='ok' ? '<b style="color:#2e7d32">✓</b>' : v==='x' ? '<b style="color:#c62828">✗</b>' : v==='q' ? '<b style="color:#b26a00">?</b>' : '<span class="phint">—</span>';
+        }
+        if(fix){ const f=el('div'); f.className='phint'; f.style.cssText='color:#00796b;font-size:10px'; f.textContent='✓ corregido'; td.appendChild(f); }
+        if(v==='x'||v==='q'||fl.length){
+          const b = el('button'); b.className='ev-btn'; b.title='Fotos de evidencia'; b.textContent='📷'+(fl.length?' '+fl.length:'');
+          b.onclick = ()=>abrirFotos('checklist', a.tag, it.k, displayName(a)+' · '+it.l, fl, ()=>{ pintarCelda(); pintarAv(a.tag); pintarResumen(); });
+          td.appendChild(b);
+        }
+      };
+      pintarCelda();
       tr.appendChild(td);
     });
     const tdA = el('td'); avs[a.tag]=tdA; tr.appendChild(tdA); pintarAv(a.tag);
